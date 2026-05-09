@@ -1,0 +1,6 @@
+name = "K256Proofs"
+version = "0.1.0"
+defaultTargets = ["K256Proofs"]
+
+[[lean_lib]]
+name = "K256Proofs"
