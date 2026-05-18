@@ -8,3 +8,4 @@ import K256Proofs.BatchInvertVartime
 import K256Proofs.InvertVartimeEquiv
 import K256Proofs.EndomorphismOddMultiples
 import K256Proofs.WnafTableBounds
+import K256Proofs.WnafSliceSufficiency
