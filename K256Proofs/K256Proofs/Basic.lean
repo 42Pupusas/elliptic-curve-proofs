@@ -6,3 +6,5 @@ import K256Proofs.AddByz3
 import K256Proofs.FieldLimbBounds
 import K256Proofs.BatchInvertVartime
 import K256Proofs.InvertVartimeEquiv
+import K256Proofs.EndomorphismOddMultiples
+import K256Proofs.WnafTableBounds
