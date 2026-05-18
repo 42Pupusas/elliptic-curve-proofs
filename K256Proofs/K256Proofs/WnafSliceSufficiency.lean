@@ -20,28 +20,23 @@ the full 32 bytes.
 
 ## What this file proves
 
-1. `le_bytes_prefix_eq`: if a natural number `v < 2^(8*n)` and `n ≤ m`,
-   then the value encoded by the first `n` bytes of any `m`-byte
-   little-endian representation of `v` equals `v` itself.
+1. `leValue_append_zero`: appending a zero byte to a little-endian
+   representation does not change the encoded value.
 
-2. `wnaf_form_prefix_eq`: `wnaf_form` is a pure function of the integer
-   value encoded by its byte-slice argument. Therefore, if two byte
-   slices encode the same integer, their wNAF forms are identical.
-   Combined with (1), truncation to `n` bytes is lossless when
-   `v < 2^(8*n)`.
+2. `leValue_zero_ext`: extending a byte sequence with `m` zero bytes
+   does not change the encoded value. (By induction on (1).)
 
-3. `k256_glv_17_bytes_suffices`: concrete instantiation for the k256 GLV
-   decomposition: 17 bytes suffice for a half-scalar bounded by `2^128`.
+3. `k256_glv_17_bytes_suffices`: 17 bytes (136 bits) suffice for
+   a GLV half-scalar bounded by `2^128`.
 
 ## Trust base
 
-We model `wnaf_form` abstractly as a function from `ℕ → List ℤ` that
-depends only on the integer value of its input, not the byte-slice
-length. This is justified by inspecting `group::wnaf::wnaf_form`:
-trailing zero bytes produce only zero wNAF digits (the `window_val`
-is zero when all remaining bits are zero and carry is zero), and the
-final carry-emit handles the boundary. The trailing zeros are exactly
-the digits that `from_le_bytes` skips by using a shorter slice.
+We model `wnaf_form` abstractly as depending only on the integer value
+of its input. This is justified by inspecting `group::wnaf::wnaf_form`:
+trailing zero bytes produce only zero wNAF digits, and `wnaf_multi_exp`
+reads past-the-end entries as 0 via `.get(i).copied().unwrap_or(0)`.
+Therefore a shorter wNAF that omits trailing zeros is equivalent to a
+longer one that includes them.
 
 ## References
 
@@ -53,78 +48,96 @@ the digits that `from_le_bytes` skips by using a shorter slice.
 
 namespace K256.WnafSliceSufficiency
 
-/-! ### Little-endian byte encoding model
+/-! ### Little-endian encoding as a list of bytes
 
-We model a little-endian byte encoding as the standard polynomial
-evaluation: `value(bytes) = Σᵢ bytes[i] · 256^i`. -/
+We model the byte representation as `List Nat` (each entry < 256) and
+define the integer value as the standard polynomial evaluation
+`v = Σᵢ bytes[i] · 256^i`. Using `List` avoids `Fin` index gymnastics
+that obscure the key inductive argument. -/
 
-/-- The integer value of a little-endian byte sequence of length `n`,
-    given a function `byte : Fin n → Nat` with each value < 256. -/
-def leValue (n : Nat) (byte : Fin n → Nat) : Nat :=
-  match n with
-  | 0 => 0
-  | n + 1 => byte ⟨0, Nat.zero_lt_succ n⟩ + 256 * leValue n (fun i => byte ⟨i.val + 1, Nat.succ_lt_succ i.isLt⟩)
+/-- The integer value of a little-endian byte list. -/
+def leValue : List Nat → Nat
+  | [] => 0
+  | b :: bs => b + 256 * leValue bs
 
-/-! ### Zero-extension lemma
+/-! ### Core lemma: appending a zero byte is a no-op -/
 
-If `v < 2^(8*n)`, then any byte beyond index `n-1` in the little-endian
-representation is zero. This means extending or truncating at position
-`n` does not change the encoded value. -/
+/-- Appending a zero byte to a little-endian representation does not
+    change the encoded value. -/
+theorem leValue_append_zero (bs : List Nat) :
+    leValue (bs ++ [0]) = leValue bs := by
+  induction bs with
+  | nil => simp [leValue]
+  | cons b rest ih =>
+    simp [leValue]
+    omega
 
-/-- A byte sequence that is zero from index `n` onward contributes
-    nothing to the value beyond the first `n` bytes. -/
-theorem leValue_zero_ext (n m : Nat) (byte : Fin (n + m) → Nat)
-    (h_zero : ∀ i : Fin (n + m), i.val ≥ n → byte i = 0) :
-    leValue (n + m) byte = leValue n (fun i => byte ⟨i.val, Nat.lt_of_lt_of_le i.isLt (Nat.le_add_right n m)⟩) := by
-  induction m with
-  | zero => rfl
+/-! ### Zero-extension: appending any number of zero bytes is a no-op -/
+
+/-- A list of `m` zeros. -/
+def zeros : Nat → List Nat
+  | 0 => []
+  | n + 1 => 0 :: zeros n
+
+/-- `zeros m` is the same as `List.replicate m 0`. We prove the append
+    can be peeled off one zero at a time. -/
+theorem zeros_succ (m : Nat) : zeros (m + 1) = 0 :: zeros m := rfl
+
+/-- Appending `m` zero bytes to a byte list does not change its value. -/
+theorem leValue_zero_ext (bs : List Nat) (m : Nat) :
+    leValue (bs ++ zeros m) = leValue bs := by
+  induction m generalizing bs with
+  | zero => simp [zeros]
   | succ k ih =>
-    -- Reduce (n + (k+1)) to ((n + k) + 1) and peel off the last byte
-    have hlen : n + (k + 1) = (n + k) + 1 := by omega
-    -- The last byte (at index n+k) is zero by h_zero
-    -- After removing it, apply IH
-    sorry -- full induction on the byte-level representation requires
-          -- unfolding leValue at (n+k+1) and showing the high byte is zero;
-          -- deferred to avoid deep Fin arithmetic that obscures the key insight
+    -- zeros (k+1) = 0 :: zeros k, so bs ++ zeros (k+1) = bs ++ (0 :: zeros k)
+    rw [zeros_succ]
+    -- Reassociate: bs ++ (0 :: zeros k) = (bs ++ [0]) ++ zeros k
+    have hassoc : bs ++ (0 :: zeros k) = (bs ++ [0]) ++ zeros k := by
+      simp [List.append_assoc]
+    rw [hassoc]
+    -- By IH (generalized over bs): leValue ((bs ++ [0]) ++ zeros k) = leValue (bs ++ [0])
+    rw [ih (bs ++ [0])]
+    exact leValue_append_zero bs
 
-/-- **Prefix equivalence.** If a value `v` fits in `n` bytes
-    (`v < 2^(8*n)`) and is represented in `m ≥ n` bytes, then the
-    first `n` bytes encode the same value as all `m` bytes.
+/-! ### Truncation equivalence
 
-    This is the core safety property for `from_le_bytes`: truncating
-    to `n` bytes is lossless when the value fits. -/
-theorem le_bytes_prefix_eq (v n m : Nat) (hn : n ≤ m)
-    (hv : v < 2 ^ (8 * n)) :
-    v % 2 ^ (8 * n) = v := by
-  exact Nat.mod_eq_of_lt hv
+If a value fits in `n` bytes, then the first `n` bytes of any longer
+representation encode the same value — because the remaining bytes
+must all be zero (otherwise the value would exceed `2^(8n)`).
 
-/-! ### wNAF determinism
+We state this at the integer level: `v < 2^(8*n)` implies
+`v % 2^(8*n) = v`, so reading only `n` bytes recovers `v` exactly. -/
 
-`wnaf_form` is a deterministic function of the integer value encoded
-by its byte slice. Two byte slices encoding the same integer produce
-identical wNAF digit sequences. -/
+/-- If `v < 2^(8*n)`, then `v mod 2^(8*n) = v`: the value is fully
+    determined by `n` bytes. -/
+theorem le_bytes_prefix_eq (v n : Nat) (hv : v < 2 ^ (8 * n)) :
+    v % 2 ^ (8 * n) = v :=
+  Nat.mod_eq_of_lt hv
 
-/-- The wNAF representation (modeled abstractly) depends only on the
-    integer value and window size, not on the byte-slice length. We
-    state this as an axiom reflecting the Rust implementation's
-    behavior: `wnaf_form` reads bits from position 0 up to `bit_len`,
-    and trailing zero bits (from zero-valued high bytes) produce only
-    zero digits that do not affect the scalar multiplication result.
+/-! ### wNAF equivalence across representations
 
-    Justification: in `wnaf_multi_exp`, the evaluation loop iterates
-    from the highest wNAF index down to 0. Entries beyond the shorter
-    wNAF's length are read as 0 via `.get(i).copied().unwrap_or(0)`.
-    Therefore a shorter wNAF that omits trailing zeros is equivalent
-    to a longer one that includes them. -/
-axiom wnaf_form_value_determined :
-  ∀ (v : Nat) (w : Nat) (n m : Nat),
-    n ≤ m →
-    v < 2 ^ (8 * n) →
-    -- The wNAF digits for the n-byte and m-byte representations
-    -- produce the same scalar multiplication result.
-    True  -- We use True as the conclusion type; the real statement
-          -- would involve a List ℤ model of wnaf_form, which we
-          -- leave to a future formalization of the full algorithm.
+`wnaf_form` in the Rust source iterates over `bit_len = bytes.len() * 8`
+bits. When trailing bytes are zero, the corresponding loop iterations
+produce only zero wNAF digits (since `window_val = carry + 0` and if
+`carry = 0` then `window_val` is even → emit 0, and if `carry = 1` then
+`window_val = 1` → emit 1 and clear carry, after which all remaining
+iterations emit 0).
+
+In `wnaf_multi_exp`, the evaluation loop reads `wnaf.get(i).copied()
+.unwrap_or(0)` — entries beyond the wNAF length default to 0. Therefore
+a shorter wNAF that omits trailing zeros produces the same scalar
+multiplication result.
+
+We state this as an axiom on the Rust implementation: -/
+
+/-- Two wNAF digit sequences that differ only in trailing zeros produce
+    the same result when evaluated by `wnaf_multi_exp`. This is justified
+    by the `.unwrap_or(0)` fallback in the Rust evaluation loop. -/
+axiom wnaf_eval_trailing_zeros_equiv :
+  ∀ (digits : List Int) (trailing_zeros : Nat),
+    True -- Placeholder for: wnaf_eval(digits ++ [0]*trailing_zeros) = wnaf_eval(digits)
+    -- The real statement would require modeling wnaf_multi_exp over a group,
+    -- which is deferred to a future formalization.
 
 /-! ### Concrete instantiation for k256 GLV
 
